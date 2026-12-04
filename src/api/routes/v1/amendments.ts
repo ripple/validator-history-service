@@ -6,7 +6,12 @@ import { AmendmentStatus, AmendmentInfo } from '../../../shared/types'
 import { isEarlierVersion } from '../../../shared/utils'
 import logger from '../../../shared/utils/logger'
 
-import { CACHE_INTERVAL_MILLIS } from './utils'
+import {
+  ApiCache,
+  CACHE_INTERVAL_MILLIS,
+  getBallotState,
+  isStale,
+} from './utils'
 
 interface AmendmentsInfoResponse {
   result: 'success' | 'error'
@@ -68,9 +73,8 @@ interface BallotAmendmentDb {
   unl?: boolean
 }
 
-interface CacheVote {
+interface CacheVote extends ApiCache {
   networks: Map<string, Array<EnabledAmendmentInfo | AmendmentInVoting>>
-  time: number
 }
 
 const CONSENSUS_FACTOR = 0.8
@@ -85,6 +89,7 @@ const cacheInfo: CacheInfo = {
 const cacheVote: CacheVote = {
   networks: new Map<string, Array<EnabledAmendmentInfo | AmendmentInVoting>>(),
   time: Date.now(),
+  ballotState: '',
 }
 
 const cacheEnabled = new Map<string, Set<string>>()
@@ -355,13 +360,17 @@ async function addZeroVoteAmendments(
  */
 async function cacheAmendmentsVote(): Promise<void> {
   try {
+    const state = getBallotState()
     const networks = (await getNetworks()).map((network) => network.id)
-    networks.forEach(async (id: string) => {
-      const enabled = await getEnabledAmendments(id)
-      const voting = await getVotingAmendments(id)
-      cacheVote.networks.set(id, enabled.concat(voting))
-    })
+    await Promise.all(
+      networks.map(async (id: string) => {
+        const enabled = await getEnabledAmendments(id)
+        const voting = await getVotingAmendments(id)
+        cacheVote.networks.set(id, enabled.concat(voting))
+      }),
+    )
     cacheVote.time = Date.now()
+    cacheVote.ballotState = state
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- TODO: clean up
   } catch (err: any) {
     log.error(err)
@@ -467,7 +476,7 @@ export async function handleAmendmentsVote(
 ): Promise<void> {
   try {
     const { network } = req.params
-    if (Date.now() - cacheVote.time > CACHE_INTERVAL_MILLIS) {
+    if (isStale(cacheVote)) {
       await cacheAmendmentsVote()
     }
     const networkVotes:
@@ -507,7 +516,7 @@ export async function handleAmendmentVote(
 ): Promise<void> {
   try {
     const { network, identifier } = req.params
-    if (Date.now() - cacheVote.time > CACHE_INTERVAL_MILLIS) {
+    if (isStale(cacheVote)) {
       await cacheAmendmentsVote()
     }
     const networkVotes:

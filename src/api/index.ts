@@ -9,6 +9,7 @@ import logger from '../shared/utils/logger'
 
 import routes from './routes/v1'
 import handleInfo from './routes/v1/info'
+import { FLAG_LEDGER_POLL_MILLIS, updateBallotState } from './routes/v1/utils'
 
 keepAliveOnUnhandledRejection('api')
 
@@ -37,6 +38,14 @@ app.use('/', handleInfo)
 app.all('/*splat', (_req: Request, res: Response) => {
   res.status(404).send({ error: 'route not found' })
 })
+
+// Lets the validator and amendment-vote caches refresh soon after a flag
+// ledger instead of waiting for their TTL.
+setInterval(() => {
+  updateBallotState().catch((err) =>
+    log.error('Error reading ballot state', err),
+  )
+}, FLAG_LEDGER_POLL_MILLIS)
 
 app.listen(PORT, ADDR)
 log.info(`Listening at ${ADDR}:${PORT}`)
