@@ -5,20 +5,21 @@ import { query } from '../../../shared/database'
 import logger from '../../../shared/utils/logger'
 
 import {
-  CACHE_INTERVAL_MILLIS,
+  ApiCache,
   MATCHES_PUBLIC_KEY,
   ON_A_NETWORK,
   formatAgreementScore,
   formatAmendments,
+  getBallotState,
   getChains,
   getParamType,
+  isStale,
 } from './utils'
 
 const log = logger({ name: 'api-validator' })
 
-interface Cache {
+interface Cache extends ApiCache {
   validators: ValidatorResponse[]
-  time: number
 }
 
 interface ValidatorResponse {
@@ -100,6 +101,7 @@ interface dbResponse {
 const cache: Cache = {
   validators: [],
   time: Date.now(),
+  ballotState: '',
 }
 
 /**
@@ -143,8 +145,10 @@ async function getValidators(): Promise<ValidatorResponse[]> {
  */
 async function cacheValidators(): Promise<void> {
   try {
+    const state = getBallotState()
     cache.validators = await getValidators()
     cache.time = Date.now()
+    cache.ballotState = state
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- TODO: clean up
   } catch (err: any) {
     log.error(err)
@@ -262,10 +266,7 @@ export async function handleValidator(
   res: Response,
 ): Promise<void> {
   try {
-    if (
-      Date.now() - cache.time > CACHE_INTERVAL_MILLIS ||
-      cache.validators.length === 0
-    ) {
+    if (isStale(cache) || cache.validators.length === 0) {
       await cacheValidators()
     }
 
@@ -309,10 +310,7 @@ export async function handleValidators(
   res: Response,
 ): Promise<void> {
   try {
-    if (
-      Date.now() - cache.time > CACHE_INTERVAL_MILLIS ||
-      cache.validators.length === 0
-    ) {
+    if (isStale(cache) || cache.validators.length === 0) {
       await cacheValidators()
     }
 
