@@ -81,9 +81,10 @@ describe('Agreement', () => {
     expect(incorrectVersionNext8B).toBe(null)
   })
 
-  test('Returns null if release type bits is not either 10, 01 or 11', () => {
-    const incorrectVersionType = decodeServerVersion('1745990418736087040')
-    expect(incorrectVersionType).toBe(null)
+  test('Decodes the plain version if release type bits are 00', () => {
+    // 3.5.1 as reported by a custom build (0x183b030501000000).
+    expect(decodeServerVersion('1745992600562696192')).toBe('3.5.1')
+    expect(decodeServerVersion('1745990418736087040')).toBe('1.9.2')
   })
 
   test('Returns null if server version last 16 bits are not 0', () => {

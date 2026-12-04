@@ -242,13 +242,16 @@ export async function update30DayValidatorAgreement(
  *
  * @param beta - Extracted 8-bit beta identifier.
  * @throws InvalidVersionException.
- * @returns Empty if a release version, -b(beta version) if a beta version, -rc(release candidate version) if a release candidate.
+ * @returns Empty if a release version or a build with no release type,
+ * -b(beta version) if a beta version, -rc(release candidate version) if a release candidate.
  */
 function extractServerVersionType(beta: number): string | null {
   // eslint-disable-next-line no-bitwise -- Use bit shifts to extract the first 2 bits that contain release version type.
   const typeBits = beta >> 6
+  // Type bits 00 are not a release, beta, or RC. Custom builds can set them,
+  // so report the plain major.minor.patch version.
   if (typeBits === 0) {
-    return null
+    return ''
   }
 
   const isBeta = typeBits === 1
