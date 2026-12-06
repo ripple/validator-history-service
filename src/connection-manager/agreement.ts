@@ -153,6 +153,10 @@ class Agreement {
   private readonly validationsByPublicKey: Map<string, Map<string, number>> =
     new Map()
 
+  // What signingToMaster last answered for each signing key, undefined
+  // included: the answer used when the lookup fails.
+  private readonly masterKeys: Map<string, string | undefined> = new Map()
+
   private reported_at = new Date()
 
   /**
@@ -276,6 +280,29 @@ class Agreement {
   }
 
   /**
+   * Finds the master key of a signing key. When the lookup fails, the answer
+   * of its last success stands, so the validator's hour is still filed under
+   * the key its sums are read by. With no earlier answer the failure is thrown
+   * and the hour is not filed under a wrong key.
+   *
+   * @param signing_key - Signing key to look up.
+   * @returns The master key, or undefined when the validator has none.
+   * @throws The lookup's error, when there is no earlier answer.
+   */
+  private async masterKeyOf(signing_key: string): Promise<string | undefined> {
+    try {
+      const master_key = await signingToMaster(signing_key)
+      this.masterKeys.set(signing_key, master_key)
+      return master_key
+    } catch (err: unknown) {
+      if (!this.masterKeys.has(signing_key)) {
+        throw err
+      }
+      return this.masterKeys.get(signing_key)
+    }
+  }
+
+  /**
    * Promise to calculate agreement for validator.
    *
    * @param signing_key - Signing key to calculate agreement for.
@@ -287,7 +314,7 @@ class Agreement {
     ledger_hashes: Set<string>,
     incomplete: boolean,
   ): Promise<void> {
-    const master_key = await signingToMaster(signing_key)
+    const master_key = await this.masterKeyOf(signing_key)
     const validator_keys = { master_key, signing_key }
 
     await this.calculateHourlyAgreement(

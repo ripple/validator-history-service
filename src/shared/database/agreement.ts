@@ -76,9 +76,11 @@ export async function signingToMaster(
     .then(
       async (resp) => (resp as Array<{ master_key: string }>)[0]?.master_key,
     )
-    .catch((err) => {
+    .catch((err: unknown) => {
+      // A failed lookup is not "no master key": the caller would file the
+      // validator's hour under its signing key.
       log.error('Error finding master key from signing key', err)
-      return undefined
+      throw err
     })
 }
 
