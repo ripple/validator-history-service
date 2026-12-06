@@ -19,7 +19,8 @@ const log = logger({ name: 'database-agreement' })
 export async function saveHourlyAgreement(
   agreement: HourlyAgreement,
 ): Promise<void> {
-  query('hourly_agreement')
+  // Awaited: the callers sum hourly_agreement straight after this returns.
+  await query('hourly_agreement')
     .insert(agreement)
     .onConflict(['main_key', 'start'])
     .merge()
@@ -35,7 +36,7 @@ export async function saveHourlyAgreement(
 export async function saveDailyAgreement(
   agreement: DailyAgreement,
 ): Promise<void> {
-  query('daily_agreement')
+  await query('daily_agreement')
     .insert(agreement)
     .onConflict(['main_key', 'day'])
     .merge()
