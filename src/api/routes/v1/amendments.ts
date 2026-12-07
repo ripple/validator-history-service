@@ -1,11 +1,13 @@
 /* eslint-disable max-lines -- Disable for this file. */
 import { Request, Response } from 'express'
 
-import { getNetworks, query } from '../../../shared/database'
+import { db, getNetworks, query } from '../../../shared/database'
+import { Network } from '../../../shared/database/networks'
 import { AmendmentStatus, AmendmentInfo } from '../../../shared/types'
-import { isEarlierVersion } from '../../../shared/utils'
+import { fetchValidatorList, isEarlierVersion } from '../../../shared/utils'
 import logger from '../../../shared/utils/logger'
 
+import { formatThreshold } from './amendment-majority'
 import { CACHE_INTERVAL_MILLIS } from './utils'
 
 interface AmendmentsInfoResponse {
@@ -73,7 +75,9 @@ interface CacheVote {
   time: number
 }
 
-const CONSENSUS_FACTOR = 0.8
+// The published validator list changes rarely; no need to refetch it on every
+// 60s vote-cache refresh.
+const UNL_SIZE_CACHE_MILLIS = 10 * 60 * 1000
 
 const log = logger({ name: 'api-amendments' })
 
@@ -88,6 +92,57 @@ const cacheVote: CacheVote = {
 }
 
 const cacheEnabled = new Map<string, Set<string>>()
+
+const cacheUnlSize = new Map<string, { size: number; time: number }>()
+
+/**
+ * Counts the validators the database has marked as members of a UNL. Fallback
+ * only: it undercounts while a validator's rotated signing key has no row yet.
+ *
+ * @param unl - The UNL domain, as stored in validators.unl.
+ * @returns The number of distinct validators on that UNL.
+ */
+async function countUnlValidatorsInDb(unl: string): Promise<number> {
+  const result = (await query('validators')
+    .select(
+      db().raw('COUNT(DISTINCT COALESCE(master_key, signing_key)) AS count'),
+    )
+    .where('unl', unl)) as Array<{ count: number | string }>
+  return Number(result[0].count)
+}
+
+/**
+ * Size of a network's UNL, taken from its published validator list.
+ *
+ * Counting `validators` rows is unreliable: a row drops out whenever its
+ * `networks` label is wrong or a rotated signing key has no row yet, which made
+ * the denominator flap (33/34/35 on mainnet).
+ *
+ * @param network - The network.
+ * @returns The number of validators on the network's UNL.
+ */
+export async function getUnlSize(network: Network): Promise<number> {
+  const unl = network.unls[0]
+  const cached = cacheUnlSize.get(network.id)
+  if (cached && Date.now() - cached.time < UNL_SIZE_CACHE_MILLIS) {
+    return cached.size
+  }
+  try {
+    const blob = await fetchValidatorList(unl)
+    const size = new Set(
+      blob.validators.map((validator) => validator.validation_public_key),
+    ).size
+    cacheUnlSize.set(network.id, { size, time: Date.now() })
+    return size
+  } catch {
+    // fetchValidatorList already logged the failure. A stale size is better
+    // than a flapping one; the DB count is the last resort.
+    if (cached) {
+      return cached.size
+    }
+    return countUnlValidatorsInDb(unl)
+  }
+}
 
 /**
  * Sort by rippled version callback function.
@@ -201,28 +256,18 @@ function parseAmendmentVote(
  *
  * @param votingMap -- The map of all voting amendments on the network.
  * @param amendment_id -- The id of the amendment.
- * @param network_id -- The id of the network.
+ * @param totalUnl -- The number of validators on the network's UNL.
  */
-async function calculateConsensus(
+function calculateConsensus(
   votingMap: AmendmentInVotingMap,
   amendment_id: string,
-  network_id: string,
-): Promise<void> {
+  totalUnl: number,
+): void {
   const votedUNL = votingMap[amendment_id].validators.filter(
     (validator) => validator.unl,
   ).length
-  const dbUNL = (await query('validators')
-    .count('signing_key AS count')
-    .whereNotNull('unl')
-    .andWhere('networks', network_id)) as Array<{ count: number }>
 
-  const totalUnl: number = dbUNL[0].count
-
-  // eslint-disable-next-line require-atomic-updates -- The threshold is only updated for each id once at a time.
-  votingMap[amendment_id].threshold = `${Math.ceil(
-    CONSENSUS_FACTOR * totalUnl,
-  ).toString()}/${totalUnl.toString()}`
-  // eslint-disable-next-line require-atomic-updates -- The concensus is only updated for each id once at a time.
+  votingMap[amendment_id].threshold = formatThreshold(totalUnl)
   votingMap[amendment_id].consensus = (votedUNL / totalUnl).toLocaleString(
     undefined,
     { style: 'percent', minimumFractionDigits: 2 },
@@ -232,11 +277,19 @@ async function calculateConsensus(
 /**
  * Retrieves amendments in voting on a network.
  *
- * @param id - The network id.
+ * @param network - The network.
  * @returns List of amendments in voting.
  */
 // eslint-disable-next-line max-lines-per-function, max-statements -- Disabled for this function.
-async function getVotingAmendments(id: string): Promise<AmendmentInVoting[]> {
+export async function getVotingAmendments(
+  network: Network,
+): Promise<AmendmentInVoting[]> {
+  const { id } = network
+  const networkUnl = network.unls[0]
+  // UNL membership decides which network a UNL validator votes on, not the
+  // `networks` label: that label is overwritten by whichever connection relays
+  // a validation first and can be wrong (e.g. a mainnet UNL validator tagged
+  // 'test'). Validators on no UNL still fall back to the label.
   const inNetworks = (await query('ballot')
     .leftJoin('validators', 'ballot.signing_key', 'validators.signing_key')
     .select(
@@ -245,7 +298,15 @@ async function getVotingAmendments(id: string): Promise<AmendmentInVoting[]> {
       'ballot.amendments',
       'validators.unl',
     )
-    .where('validators.networks', id)) as BallotAmendmentDb[]
+    .where((builder) => {
+      void builder.where('validators.unl', networkUnl).orWhere((unlisted) => {
+        void unlisted
+          .whereNull('validators.unl')
+          .andWhere('validators.networks', id)
+      })
+    })) as BallotAmendmentDb[]
+
+  const totalUnl = await getUnlSize(network)
 
   // Get all supported amendments on this network that are not yet enabled (date IS NULL)
   const supportedAmendments = (await query('amendments_status')
@@ -277,12 +338,12 @@ async function getVotingAmendments(id: string): Promise<AmendmentInVoting[]> {
       votingAmendments[amendment.id].rippled_version = amendment.rippled_version
       votingAmendments[amendment.id].retired = amendment.retired
       votingAmendments[amendment.id].obsolete = amendment.obsolete
-      await calculateConsensus(votingAmendments, amendment.id, id)
+      calculateConsensus(votingAmendments, amendment.id, totalUnl)
     }
   }
 
   // Add supported amendments with zero votes (from amendments_status but not in ballot)
-  await addZeroVoteAmendments(votingAmendments, supportedAmendments, id)
+  addZeroVoteAmendments(votingAmendments, supportedAmendments, totalUnl)
 
   const res: AmendmentInVoting[] = []
   for (const [key, value] of Object.entries(votingAmendments)) {
@@ -314,13 +375,13 @@ async function getVotingAmendments(id: string): Promise<AmendmentInVoting[]> {
  *
  * @param votingMap - The map of voting amendments to add to.
  * @param supportedAmendments - The list of supported amendments from amendments_status.
- * @param networkId - The network ID.
+ * @param totalUnl - The number of validators on the network's UNL.
  */
-async function addZeroVoteAmendments(
+function addZeroVoteAmendments(
   votingMap: AmendmentInVotingMap,
   supportedAmendments: AmendmentStatus[],
-  networkId: string,
-): Promise<void> {
+  totalUnl: number,
+): void {
   for (const status of supportedAmendments) {
     const amendmentId = status.amendment_id
     if (amendmentId in votingMap) {
@@ -344,7 +405,7 @@ async function addZeroVoteAmendments(
       eta: status.eta ?? undefined,
     }
 
-    await calculateConsensus(votingMap, amendmentId, networkId)
+    calculateConsensus(votingMap, amendmentId, totalUnl)
   }
 }
 
@@ -355,11 +416,11 @@ async function addZeroVoteAmendments(
  */
 async function cacheAmendmentsVote(): Promise<void> {
   try {
-    const networks = (await getNetworks()).map((network) => network.id)
-    networks.forEach(async (id: string) => {
-      const enabled = await getEnabledAmendments(id)
-      const voting = await getVotingAmendments(id)
-      cacheVote.networks.set(id, enabled.concat(voting))
+    const networks = await getNetworks()
+    networks.forEach(async (network) => {
+      const enabled = await getEnabledAmendments(network.id)
+      const voting = await getVotingAmendments(network)
+      cacheVote.networks.set(network.id, enabled.concat(voting))
     })
     cacheVote.time = Date.now()
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- TODO: clean up
