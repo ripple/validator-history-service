@@ -1,7 +1,65 @@
-import { getNetworks, query } from '../../../shared/database'
+import { db, getNetworks, query } from '../../../shared/database'
 import { AgreementScore } from '../../../shared/types'
 
 export const CACHE_INTERVAL_MILLIS = 60 * 1000
+export const FLAG_LEDGER_POLL_MILLIS = 10 * 1000
+
+// One value per network that changes on every ballot write. Ballots and
+// server versions are only written from validations of the ledger before a
+// flag ledger, so a change here means that data is new.
+let ballotState = ''
+
+export interface ApiCache {
+  time: number
+  ballotState: string
+}
+
+/**
+ * Reads the ballot state for each network. The poll runs every
+ * FLAG_LEDGER_POLL_MILLIS; this is one aggregate over `ballot`, which has one
+ * row per validator.
+ *
+ * @returns Void.
+ */
+export async function updateBallotState(): Promise<void> {
+  const rows = (await query('ballot')
+    .join('validators', 'validators.signing_key', 'ballot.signing_key')
+    .select(
+      'validators.networks',
+      db().raw('SUM(CAST(ballot.ledger_index AS BIGINT)) AS total'),
+    )
+    .groupBy('validators.networks')
+    .orderBy('validators.networks')) as Array<{
+    networks: string | null
+    total: string
+  }>
+  ballotState = rows
+    .map((row) => `${row.networks ?? ''}:${row.total}`)
+    .join(',')
+}
+
+/**
+ * Gets the ballot state. Read it before a cache query, so a ballot written
+ * during the query marks the cache stale.
+ *
+ * @returns The current ballot state.
+ */
+export function getBallotState(): string {
+  return ballotState
+}
+
+/**
+ * Checks if a cache is older than the TTL or older than the newest ballots.
+ *
+ * @param cache - The cache to check.
+ * @returns True if the cache must be refreshed.
+ */
+export function isStale(cache: ApiCache): boolean {
+  return (
+    Date.now() - cache.time > CACHE_INTERVAL_MILLIS ||
+    cache.ballotState !== ballotState
+  )
+}
 
 // Agreement rows are keyed by `master_key ?? signing_key` (see
 // `saveDailyAgreement` in the connection-manager), so reads must join on that

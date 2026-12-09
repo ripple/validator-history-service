@@ -8,7 +8,12 @@ import { fetchValidatorList, isEarlierVersion } from '../../../shared/utils'
 import logger from '../../../shared/utils/logger'
 
 import { formatThreshold } from './amendment-majority'
-import { CACHE_INTERVAL_MILLIS } from './utils'
+import {
+  ApiCache,
+  CACHE_INTERVAL_MILLIS,
+  getBallotState,
+  isStale,
+} from './utils'
 
 interface AmendmentsInfoResponse {
   result: 'success' | 'error'
@@ -70,9 +75,8 @@ interface BallotAmendmentDb {
   unl?: boolean
 }
 
-interface CacheVote {
+interface CacheVote extends ApiCache {
   networks: Map<string, Array<EnabledAmendmentInfo | AmendmentInVoting>>
-  time: number
 }
 
 // The published validator list changes rarely; no need to refetch it on every
@@ -89,6 +93,7 @@ const cacheInfo: CacheInfo = {
 const cacheVote: CacheVote = {
   networks: new Map<string, Array<EnabledAmendmentInfo | AmendmentInVoting>>(),
   time: Date.now(),
+  ballotState: '',
 }
 
 const cacheEnabled = new Map<string, Set<string>>()
@@ -416,13 +421,17 @@ function addZeroVoteAmendments(
  */
 async function cacheAmendmentsVote(): Promise<void> {
   try {
+    const state = getBallotState()
     const networks = await getNetworks()
-    networks.forEach(async (network) => {
-      const enabled = await getEnabledAmendments(network.id)
-      const voting = await getVotingAmendments(network)
-      cacheVote.networks.set(network.id, enabled.concat(voting))
-    })
+    await Promise.all(
+      networks.map(async (network) => {
+        const enabled = await getEnabledAmendments(network.id)
+        const voting = await getVotingAmendments(network)
+        cacheVote.networks.set(network.id, enabled.concat(voting))
+      }),
+    )
     cacheVote.time = Date.now()
+    cacheVote.ballotState = state
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- TODO: clean up
   } catch (err: any) {
     log.error(err)
@@ -457,7 +466,7 @@ export async function handleAmendmentsInfo(
     log.error('Error handleAmendmentsInfo: ', err)
     res.status(500).send({
       result: 'error',
-      message: `internal error: ${(err as Error).message}`,
+      message: 'internal error',
     })
   }
 }
@@ -511,7 +520,7 @@ export async function handleAmendmentInfo(
     log.error('Error handleAmendmentInfo: ', err)
     res.status(500).send({
       result: 'error',
-      message: `internal error: ${(err as Error).message}`,
+      message: 'internal error',
     })
   }
 }
@@ -528,7 +537,7 @@ export async function handleAmendmentsVote(
 ): Promise<void> {
   try {
     const { network } = req.params
-    if (Date.now() - cacheVote.time > CACHE_INTERVAL_MILLIS) {
+    if (isStale(cacheVote)) {
       await cacheAmendmentsVote()
     }
     const networkVotes:
@@ -551,7 +560,7 @@ export async function handleAmendmentsVote(
     log.error('Error handleAmendmentsVote: ', err)
     res.status(500).send({
       result: 'error',
-      message: `internal error: ${(err as Error).message}`,
+      message: 'internal error',
     })
   }
 }
@@ -568,7 +577,7 @@ export async function handleAmendmentVote(
 ): Promise<void> {
   try {
     const { network, identifier } = req.params
-    if (Date.now() - cacheVote.time > CACHE_INTERVAL_MILLIS) {
+    if (isStale(cacheVote)) {
       await cacheAmendmentsVote()
     }
     const networkVotes:
@@ -604,7 +613,7 @@ export async function handleAmendmentVote(
     log.error('Error handleAmendmentVote: ', err)
     res.status(500).send({
       result: 'error',
-      message: `internal error: ${(err as Error).message}`,
+      message: 'internal error',
     })
   }
 }
