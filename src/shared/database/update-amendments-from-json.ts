@@ -81,6 +81,9 @@ async function addAmendmentsStatusFromJSON(): Promise<void> {
                   FOURTEEN_DAYS_IN_MILLISECONDS,
               )
             : undefined,
+          // Every seeded row is an enable record (it carries the enabling
+          // transaction hash), so it is enabled on its network.
+          enabled: true,
         }
         return saveAmendmentsStatus(statusData)
       }),

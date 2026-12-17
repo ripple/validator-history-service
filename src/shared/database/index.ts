@@ -270,27 +270,6 @@ export async function saveValidator(
 }
 
 /**
- * Saves list of amendments status on a network to the database.
- *
- * @param amendments - The list of amendments to be saved.
- * @param networks - The networks to be saved.
- */
-export async function saveAmendmentsStatus(
-  amendments: string[],
-  networks: string | undefined,
-): Promise<void> {
-  await Promise.all(
-    amendments.map(async (amendment) =>
-      query('amendments_status')
-        .insert({ amendment_id: amendment, networks })
-        .onConflict(['amendment_id', 'networks'])
-        .merge()
-        .catch((err) => log.error('Error Saving Status Amendment', err)),
-    ),
-  )
-}
-
-/**
  * Saves an amendment status on a network to the database.
  *
  * @param amendment - The amendment to be saved.

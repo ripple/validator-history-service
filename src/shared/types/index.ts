@@ -35,6 +35,7 @@ interface AmendmentEnabled {
   ledger_index?: number
   tx_hash?: string
   date?: Date
+  enabled?: boolean
 }
 
 interface AmendmentPending {

@@ -10,14 +10,11 @@ import {
 import { Amendments, AMENDMENTS_ID } from 'xrpl/dist/npm/models/ledger'
 import { LedgerResponseExpanded } from 'xrpl/dist/npm/models/methods/ledger'
 
-import {
-  getNetworks,
-  saveAmendmentsStatus,
-  saveAmendmentStatus,
-} from '../shared/database'
+import { getNetworks, saveAmendmentStatus } from '../shared/database'
 import {
   NETWORKS_HOSTS,
   deleteAmendmentStatus,
+  reconcileEnabledAmendments,
 } from '../shared/database/amendments'
 import {
   AmendmentStatus,
@@ -212,6 +209,16 @@ async function processEnableAmendmentTransaction(
   }
 }
 
+// One expanded transaction of a ledger, narrowed to EnableAmendment: the
+// shape `handleWsMessageLedgerEnableAmendments` has already checked for.
+type LedgerTransactions = NonNullable<
+  LedgerResponseExpanded['result']['ledger']['transactions']
+>
+type EnableAmendmentTransaction = Extract<
+  Exclude<LedgerTransactions[number], string>,
+  { TransactionType: 'EnableAmendment' }
+>
+
 /**
  * Handle ws ledger messages to search for EnableAmendment transactions.
  *
@@ -235,38 +242,52 @@ export async function handleWsMessageLedgerEnableAmendments(
         typeof transaction !== 'string' &&
         transaction.TransactionType === 'EnableAmendment'
       ) {
-        if (!transaction.Flags) {
-          log.info(`EnableAmendment transaction found for amendment ${transaction.Amendment} on ${networks} \n
-                  Amendment has been enabled.`)
-          const enabledAmendment: AmendmentStatus = {
-            amendment_id: transaction.Amendment,
-            networks,
-            ledger_index: data.result.ledger_index,
-            tx_hash: transaction.hash,
-            date: new Date(rippleTimeToUnixTime(data.result.ledger.close_time)),
-            eta: undefined,
-          }
-          await saveAmendmentStatus(enabledAmendment)
-        } else if (transaction.Flags === GOT_MAJORITY_FLAG) {
-          log.info(`EnableAmendment transaction found for amendment ${transaction.Amendment} on ${networks} \n
-                  Amendment has reached majority.`)
-          const incomingAmendment = {
-            amendment_id: transaction.Amendment,
-            networks,
-            eta: new Date(
-              rippleTimeToUnixTime(data.result.ledger.close_time) +
-                FOURTEEN_DAYS_IN_MILLISECONDS,
-            ),
-          }
-          await saveAmendmentStatus(incomingAmendment)
-        } else if (transaction.Flags === LOST_MAJORITY_FLAG) {
-          log.info(`EnableAmendment transaction found for amendment ${transaction.Amendment} on ${networks} \n
-                  Amendment has lost majority.`)
-          await deleteAmendmentStatus(transaction.Amendment, networks)
-        }
+        await handleEnableAmendmentTransaction(transaction, data, networks)
       }
     }),
   )
+}
+
+/**
+ * Apply a single EnableAmendment transaction to the amendment status of a
+ * network.
+ *
+ * @param transaction - The EnableAmendment transaction.
+ * @param data - The flag + 1 ledger the transaction was found in.
+ * @param networks - The networks of the WebSocket node.
+ */
+async function handleEnableAmendmentTransaction(
+  transaction: EnableAmendmentTransaction,
+  data: LedgerResponseExpanded,
+  networks: string,
+): Promise<void> {
+  const closeTime = rippleTimeToUnixTime(data.result.ledger.close_time)
+  if (!transaction.Flags) {
+    log.info(`EnableAmendment transaction found for amendment ${transaction.Amendment} on ${networks} \n
+            Amendment has been enabled.`)
+    const enabledAmendment: AmendmentStatus = {
+      amendment_id: transaction.Amendment,
+      networks,
+      ledger_index: data.result.ledger_index,
+      tx_hash: transaction.hash,
+      date: new Date(closeTime),
+      eta: undefined,
+      enabled: true,
+    }
+    await saveAmendmentStatus(enabledAmendment)
+  } else if (transaction.Flags === GOT_MAJORITY_FLAG) {
+    log.info(`EnableAmendment transaction found for amendment ${transaction.Amendment} on ${networks} \n
+            Amendment has reached majority.`)
+    await saveAmendmentStatus({
+      amendment_id: transaction.Amendment,
+      networks,
+      eta: new Date(closeTime + FOURTEEN_DAYS_IN_MILLISECONDS),
+    })
+  } else if (transaction.Flags === LOST_MAJORITY_FLAG) {
+    log.info(`EnableAmendment transaction found for amendment ${transaction.Amendment} on ${networks} \n
+            Amendment has lost majority.`)
+    await deleteAmendmentStatus(transaction.Amendment, networks)
+  }
 }
 
 /**
@@ -371,7 +392,7 @@ async function getAmendmentsFromLedgerEntry(
           api_version: RIPPLED_API_V1,
         })
 
-      await saveAmendmentsStatus(
+      await reconcileEnabledAmendments(
         amendmentLedgerEntry.result.node?.Amendments ?? [],
         network,
       )

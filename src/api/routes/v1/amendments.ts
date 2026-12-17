@@ -157,7 +157,10 @@ async function getEnabledAmendments(
       'amendments_info.obsolete',
     )
     .where('amendments_status.networks', id)
-    .whereNotNull('amendments_status.tx_hash')) as EnabledAmendmentInfo[]
+    // `enabled` is the record of whether the amendment is enabled on this
+    // network; `tx_hash` only records when it was enabled, and is absent when
+    // VHS did not witness the EnableAmendment ledger itself (DGE-9689).
+    .where('amendments_status.enabled', true)) as EnabledAmendmentInfo[]
 
   enabled.sort(sortByVersion)
 
@@ -252,11 +255,17 @@ async function getVotingAmendments(id: string): Promise<AmendmentInVoting[]> {
     )
     .where('validators.networks', id)) as BallotAmendmentDb[]
 
-  // Get all supported amendments on this network that are not yet enabled (date IS NULL)
+  // Get all supported amendments on this network that are not yet enabled.
+  // A row written before the `enabled` column existed may still hold null, so
+  // it is read as not enabled rather than compared with `whereNot`, which
+  // would drop null rows.
   const supportedAmendments = (await query('amendments_status')
     .select('*')
     .where('networks', id)
-    .whereNull('date')) as AmendmentStatus[]
+    .whereNull('date')
+    .where((builder) =>
+      builder.where('enabled', false).orWhereNull('enabled'),
+    )) as AmendmentStatus[]
 
   const votingAmendments: AmendmentInVotingMap = {}
 

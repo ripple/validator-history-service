@@ -1,12 +1,8 @@
 import { LedgerResponseExpanded } from 'xrpl/dist/npm/models/methods/ledger'
 
 import { handleWsMessageLedgerEnableAmendments } from '../../src/connection-manager/wsHandling'
-import {
-  destroy,
-  query,
-  setupTables,
-  saveAmendmentsStatus,
-} from '../../src/shared/database'
+import { destroy, query, setupTables } from '../../src/shared/database'
+import { saveAmendmentsStatus } from '../../src/shared/database/amendments'
 import { AmendmentStatus } from '../../src/shared/types'
 
 import amendmentsLedgerEntry from './fixtures/amendments_ledger_entry.json'
@@ -82,6 +78,7 @@ describe('Amendments', () => {
       '2023-11-27T14:44:30.000Z',
     )
     expect(amendmentStatus[0].eta).toBe(null)
+    expect(amendmentStatus[0].enabled).toBe(true)
   })
 
   test('save Amendments ledger_entry', async () => {
@@ -103,6 +100,7 @@ describe('Amendments', () => {
       '42426C4D4F1009EE67080A9B7965B44656D7714D104A72F9B4369F97ABF044EE',
     )
     expect(amendments[0].date).toBe(null)
+    expect(amendments[0].enabled).toBe(true)
     expect(amendments.length).toBe(73)
   })
 })

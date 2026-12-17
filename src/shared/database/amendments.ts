@@ -278,6 +278,63 @@ export async function deleteAmendmentStatus(
 }
 
 /**
+ * Save a list of amendments as enabled on a network. The list comes from the
+ * `Amendments` ledger object, which is the network's own record of what is
+ * enabled on it.
+ *
+ * @param amendments - The amendments enabled on the network.
+ * @param networks - The network the list belongs to.
+ */
+export async function saveAmendmentsStatus(
+  amendments: string[],
+  networks: string,
+): Promise<void> {
+  await Promise.all(
+    amendments.map(async (amendment) =>
+      query('amendments_status')
+        .insert({ amendment_id: amendment, networks, enabled: true })
+        .onConflict(['amendment_id', 'networks'])
+        .merge()
+        .catch((err) => log.error('Error Saving Status Amendment', err)),
+    ),
+  )
+}
+
+/**
+ * Reconcile the enabled amendments of a network against the `Amendments`
+ * ledger object, which lists exactly the amendments enabled on that chain.
+ * It is authoritative for *whether* an amendment is enabled; the witnessed
+ * EnableAmendment transaction stays the only source for *when* - the ledger
+ * object carries no ledger index, transaction hash or date (DGE-9689).
+ *
+ * Rows absent from the list are marked not enabled and have their enable
+ * record cleared: on this chain that record is stale, left behind by a
+ * previous chain after a network reset. An empty list is read as a failed or
+ * incomplete read and clears nothing, so a bad response can never blank a
+ * network's amendment history.
+ *
+ * @param amendments - The amendments enabled on the network.
+ * @param networks - The network the list belongs to.
+ */
+export async function reconcileEnabledAmendments(
+  amendments: string[],
+  networks: string | undefined,
+): Promise<void> {
+  if (networks === undefined || amendments.length === 0) {
+    return
+  }
+  await saveAmendmentsStatus(amendments, networks)
+  await query('amendments_status')
+    .where('networks', networks)
+    .whereNotIn('amendment_id', amendments)
+    .where((builder) =>
+      builder.where('enabled', true).orWhereNotNull('tx_hash'),
+    )
+    .update({ enabled: false, ledger_index: null, tx_hash: null, date: null })
+    .catch((err) => log.error('Error clearing stale amendment status', err))
+}
+
+/**
  * Ensure an amendment status record exists for the given (amendment_id, network) combo.
  * This inserts a record with null eta/date if it doesn't exist yet,
  * but does NOT overwrite existing records to preserve eta/date data.
@@ -298,6 +355,7 @@ async function ensureAmendmentStatusExists(
       tx_hash: null,
       eta: null,
       date: null,
+      enabled: false,
     })
     .onConflict(['amendment_id', 'networks'])
     .ignore()

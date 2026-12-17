@@ -234,8 +234,28 @@ async function setupAmendmentsStatusTable(): Promise<void> {
       table.string('tx_hash')
       table.dateTime('date')
       table.datetime('eta')
+      table.boolean('enabled')
       table.primary(['amendment_id', 'networks'])
     })
+  }
+  // `enabled` replaces `tx_hash IS NOT NULL` as the record of whether an
+  // amendment is enabled on a network. The EnableAmendment transaction is only
+  // witnessed live, so a missed flag+1 ledger used to leave an enabled
+  // amendment looking like it was still in voting forever (DGE-9689).
+  if (!(await db().schema.hasColumn('amendments_status', 'enabled'))) {
+    await db().schema.alterTable('amendments_status', (table) => {
+      table.boolean('enabled')
+    })
+    // Backfill: every pre-existing row carrying a transaction hash was written
+    // by the EnableAmendment handler, so it is enabled. The rest are in voting
+    // until the next reconciliation against the `Amendments` ledger object
+    // says otherwise.
+    await query('amendments_status')
+      .whereNotNull('tx_hash')
+      .update({ enabled: true })
+    await query('amendments_status')
+      .whereNull('tx_hash')
+      .update({ enabled: false })
   }
 }
 
