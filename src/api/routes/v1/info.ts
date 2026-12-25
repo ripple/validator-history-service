@@ -78,9 +78,9 @@ const info = {
     },
     {
       action: 'Get Amendment Voting Information by Name or ID',
-      route: '/v1/network/amendment/vote/{network}/{identfier}',
+      route: '/v1/network/amendment/vote/{network}/{identifier}',
       example:
-        'https://data.xrpl.org/v1/network/amendments/vote/{network}/{identifier}',
+        'https://data.xrpl.org/v1/network/amendment/vote/{network}/{identifier}',
     },
     {
       action: 'Get total number of connected rippled nodes.',
