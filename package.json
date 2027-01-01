@@ -73,7 +73,7 @@
     "ripple-address-codec": "^5.0.1",
     "toml": "^5.0.1",
     "ws": "^8.21.1",
-    "xrpl": "^5.0.0",
+    "xrpl": "^6.0.0",
     "xrpl-validator-domains": "0.1.0"
   },
   "overrides": {
